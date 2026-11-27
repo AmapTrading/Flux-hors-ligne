@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#000000">
+<title>Flux hors ligne</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#000;color:#fff;font-family:system-ui,sans-serif;overflow:hidden}
+#feed{height:100%;overflow-y:auto;scroll-snap-type:y mandatory}
+.v{height:100%;position:relative;scroll-snap-align:start;scroll-snap-stop:always}
+.v video{width:100%;height:100%;object-fit:contain}
+.info{position:absolute;left:16px;right:80px;bottom:90px;text-shadow:0 1px 4px #000}
+.side{position:absolute;right:12px;bottom:100px;display:flex;flex-direction:column;gap:12px}
+button{border:0;border-radius:24px;padding:12px 14px;background:#222c;color:#fff;font-size:15px}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;justify-content:space-around;padding:12px;background:#000d}
+.main{background:linear-gradient(90deg,#25e6e0,#fe2c55);font-weight:700}
+#search{position:fixed;inset:0 0 68px;background:#0b0b0f;padding:16px;overflow:auto}
+#search[hidden],#empty[hidden]{display:none}
+input{width:100%;padding:14px;border-radius:12px;border:1px solid #333;background:#18181f;color:#fff;font-size:16px;margin-bottom:12px}
+.r{display:block;width:100%;text-align:left;margin-bottom:8px;border-radius:12px}
+#empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:32px;line-height:1.6;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="feed"></div>
+<div id="empty">Bienvenue sur Flux.<br>Touche « ＋ Ajouter » et choisis une vidéo de ton téléphone.</div>
+<div id="search" hidden><input id="q" placeholder="Ex. : vidéo drôle de foot"><div id="results"></div></div>
+<nav><button id="home">Accueil</button><button id="add" class="main">＋ Ajouter</button><button id="find">Recherche</button></nav>
+<input id="file" type="file" accept="video/*" hidden>
+<script>
+const $=id=>document.getElementById(id);
+let db=null,videos=[];
+
+/* Recherche intelligente locale : accents, synonymes, fautes de frappe */
+const SYN=[['foot','football','soccer','match','but'],['drole','humour','rire','comedie','blague'],['musique','chanson','son','rap'],['danse','danser'],['trading','forex','bourse','graphique','marche'],['cuisine','recette','manger','repas']];
+const STOP=['video','videos','de','du','des','la','le','les','un','une','sur','avec','et'];
+const norm=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+const words=s=>norm(s).split(/[^a-z0-9]+/).filter(Boolean);
+function dist(a,b){let p=[...Array(b.length+1).keys()];for(let i=1;i<=a.length;i++){const c=[i];for(let j=1;j<=b.length;j++)c[j]=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]!==b[j-1]));p=c}return p[b.length]}
+function score(query,text){
+  const t=words(text);let total=0;
+  for(const w of words(query).filter(w=>!STOP.includes(w))){
+    const group=SYN.find(g=>g.includes(w))||[];
+    let best=0;
+    for(const x of t){
+      if(x===w)best=Math.max(best,10);
+      else if(w.length>2&&x.startsWith(w))best=Math.max(best,7);
+      else if(group.includes(x))best=Math.max(best,6);
+      else if(w.length>3&&dist(w,x)<=(w.length>6?2:1))best=Math.max(best,4);
+    }
+    total+=best;
+  }
+  return total;
+}
+
+function store(mode){return db.transaction('v',mode).objectStore('v')}
+function save(v){
+  if(!db)return warn();
+  try{const tx=db.transaction('v','readwrite');tx.objectStore('v').put(v);tx.onabort=warn}catch(e){warn()}
+}
+let warned=false;
+function warn(){if(!warned){warned=true;alert('Sauvegarde impossible : les vidéos disparaîtront à la fermeture.')}}
+
+const watch=new IntersectionObserver(es=>es.forEach(e=>{
+  const p=e.target.querySelector('video');
+  if(e.isIntersecting&&$('search').hidden)p.play().catch(()=>{});else p.pause();
+}),{threshold:.6});
+
+function card(v){
+  const el=document.createElement('section');el.className='v';el.id='v'+v.id;
+  const p=document.createElement('video');p.src=URL.createObjectURL(v.blob);p.loop=true;p.playsInline=true;p.preload='metadata';
+  p.onclick=()=>p.paused?p.play():p.pause();
+  const info=document.createElement('div');info.className='info';info.textContent=v.text;
+  const side=document.createElement('div');side.className='side';
+  const btn=(label,fn)=>{const b=document.createElement('button');b.textContent=label;b.onclick=()=>fn(b);side.append(b);return b};
+  btn(v.like?'❤️':'🤍',b=>{v.like=!v.like;b.textContent=v.like?'❤️':'🤍';save(v)});
+  btn('✏️',()=>{const t=prompt('Description et mots-clés',v.text);if(t!==null){v.text=t;info.textContent=t;save(v)}});
+  btn('🗑️',()=>{if(!confirm('Retirer cette vidéo de Flux ?'))return;videos=videos.filter(x=>x!==v);if(db)store('readwrite').delete(v.id);watch.unobserve(el);URL.revokeObjectURL(p.src);el.remove();$('empty').hidden=videos.length>0});
+  el.append(p,info,side);return el;
+}
+function show(v){videos.push(v);const el=card(v);$('feed').prepend(el);watch.observe(el);$('empty').hidden=true;return el}
+
+$('add').onclick=()=>$('file').click();
+$('file').onchange=e=>{
+  const f=e.target.files[0];if(!f)return;
+  const name=f.name.replace(/\.[^.]+$/,'');
+  const text=prompt('Décris la vidéo (ces mots serviront à la recherche)',name);
+  const v={id:Date.now(),blob:f,text:text||name,like:false};
+  $('search').hidden=true;show(v).scrollIntoView();save(v);e.target.value='';
+};
+function render(){
+  const q=$('q').value.trim(),box=$('results');box.textContent='';
+  const found=videos.map(v=>({v,s:q?score(q,v.text):1})).filter(x=>x.s>0).sort((a,b)=>b.s-a.s);
+  if(!found.length)box.textContent='Aucune vidéo trouvée.';
+  for(const {v} of found){const b=document.createElement('button');b.className='r';b.textContent='▶ '+v.text;
+    b.onclick=()=>{$('search').hidden=true;const el=$('v'+v.id);el.scrollIntoView();el.querySelector('video').play().catch(()=>{})};box.append(b)}
+}
+$('q').oninput=render;
+$('find').onclick=()=>{$('search').hidden=false;document.querySelectorAll('video').forEach(p=>p.pause());render()};
+$('home').onclick=()=>{$('search').hidden=true;$('feed').scrollTo({top:0})};
+
+try{
+  const r=indexedDB.open('flux',1);
+  r.onupgradeneeded=()=>r.result.createObjectStore('v',{keyPath:'id'});
+  r.onsuccess=()=>{db=r.result;store('readonly').getAll().onsuccess=e=>e.target.result.filter(v=>!videos.some(x=>x.id===v.id)).forEach(show)};
+}catch(e){}
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>
